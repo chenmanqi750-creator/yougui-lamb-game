@@ -251,9 +251,9 @@ const SPEED = 250;
 const JUMP_SPEED = 620;
 const REUNION_DURATION = 2200;
 const JOYSTICK_MAX_DISTANCE = 48;
-const SAVE_VERSION = 2;
-const EDITOR_SAVE_KEY = "yougui-lamb-game-scene-overrides-v2";
-const MAP_EDITOR_SAVE_KEY = "yougui-lamb-game-map-overrides-v2";
+const SAVE_VERSION = 3;
+const EDITOR_SAVE_KEY = "yougui-lamb-game-scene-overrides-v3";
+const MAP_EDITOR_SAVE_KEY = "yougui-lamb-game-map-overrides-v3";
 const LANGUAGE_KEY = "yougui-lamb-game-language-v1";
 const SCENE_ASSET_KEYS: SceneAssetKey[] = ["sky", "ground", "prop", "player"];
 let language: Language = loadLanguage();
@@ -295,6 +295,7 @@ let sceneAssetDragKey: SceneAssetKey | null = null;
 let sceneAssetDragOffsetX = 0;
 let sceneAssetDragOffsetY = 0;
 const sceneImageCache = new Map<string, HTMLImageElement>();
+const sceneImageVisibilityCache = new Map<string, boolean>();
 
 const saved = loadSave();
 if (saved) {
@@ -1038,6 +1039,7 @@ function repairRuntimeState() {
       player.y = layout.groundY - player.height;
     }
     cameraX = clampStoryCameraX(scene, player.x - window.innerWidth * 0.35);
+    sanitizeStorySceneAssets(scene);
   } else {
     if (player.x < 0 || player.x > mapLayout.worldWidth || !Number.isFinite(player.x)) {
       player.x = Math.max(80, (mapLayout.npcs[0]?.x ?? 240) - 120);
@@ -1046,6 +1048,63 @@ function repairRuntimeState() {
       player.y = mapLayout.groundY - player.height;
     }
     cameraX = clamp(player.x - window.innerWidth * 0.35, 0, Math.max(0, mapLayout.worldWidth - window.innerWidth));
+  }
+}
+
+function sanitizeStorySceneAssets(scene: SceneLayout) {
+  const override = sceneOverrides[scene.id];
+  const assets = override?.assets;
+  if (!assets) return;
+
+  const safeMarginX = Math.max(240, scene.width * 0.35);
+  const safeMarginY = Math.max(180, window.innerHeight * 0.35);
+  const nextAssets = { ...assets };
+  let changed = false;
+
+  const pruneIfOffscreen = (key: "prop" | "player") => {
+    const asset = nextAssets[key];
+    if (!asset) return;
+    const current = getSceneAssetState(scene, key);
+    const offscreen =
+      !Number.isFinite(current.x) ||
+      !Number.isFinite(current.y) ||
+      current.x + current.width < scene.startX - safeMarginX ||
+      current.x > scene.endX + safeMarginX ||
+      current.y + current.height < -safeMarginY ||
+      current.y > window.innerHeight + safeMarginY;
+
+    if (offscreen) {
+      delete nextAssets[key];
+      delete sceneAssetOverrides[scene.id]?.[key];
+      changed = true;
+    }
+  };
+
+  pruneIfOffscreen("prop");
+  pruneIfOffscreen("player");
+
+  if (!changed) return;
+
+  if (Object.keys(nextAssets).length > 0) {
+    sceneOverrides[scene.id] = {
+      ...override,
+      assets: nextAssets,
+    };
+    sceneAssetOverrides[scene.id] = nextAssets;
+  } else {
+    const nextOverride = { ...override };
+    delete nextOverride.assets;
+    if (Object.keys(nextOverride).length > 0) {
+      sceneOverrides[scene.id] = nextOverride;
+    } else {
+      delete sceneOverrides[scene.id];
+    }
+    delete sceneAssetOverrides[scene.id];
+  }
+
+  persistSceneOverrides();
+  if (editorOpen && editorTarget === "scene") {
+    populateEditorFields();
   }
 }
 
@@ -2275,6 +2334,120 @@ function getSceneAssetImage(url: string) {
   return image;
 }
 
+function shouldUseSceneAssetImage(sceneId: number, asset: SceneAssetState) {
+  const url = asset.imageUrl.trim();
+  if (!url) return false;
+  const image = getSceneAssetImage(url);
+  if (!image || !image.complete || image.naturalWidth === 0 || image.naturalHeight === 0) {
+    return false;
+  }
+
+  const verdict = sceneImageVisibilityCache.get(url);
+  if (verdict === false) {
+    purgeBadSceneImageOverrides(url);
+    return false;
+  }
+  if (verdict === true) return true;
+
+  const visible = isLikelyVisibleImage(image);
+  sceneImageVisibilityCache.set(url, visible);
+  if (!visible) {
+    purgeBadSceneImageOverrides(url);
+  }
+  return visible;
+}
+
+function isLikelyVisibleImage(image: HTMLImageElement) {
+  try {
+    const sampleSize = Math.max(8, Math.min(32, Math.min(image.naturalWidth, image.naturalHeight)));
+    const sampleCanvas = document.createElement("canvas");
+    sampleCanvas.width = sampleSize;
+    sampleCanvas.height = sampleSize;
+    const sampleCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+    if (!sampleCtx) return true;
+    sampleCtx.drawImage(image, 0, 0, sampleSize, sampleSize);
+    const data = sampleCtx.getImageData(0, 0, sampleSize, sampleSize).data;
+
+    let alphaSum = 0;
+    let visiblePixels = 0;
+    let brightnessSum = 0;
+    let brightnessSqSum = 0;
+
+    for (let i = 0; i < data.length; i += 4) {
+      const alpha = data[i + 3] / 255;
+      alphaSum += alpha;
+      if (alpha < 0.08) continue;
+      const brightness = (data[i] + data[i + 1] + data[i + 2]) / 3;
+      visiblePixels += 1;
+      brightnessSum += brightness;
+      brightnessSqSum += brightness * brightness;
+    }
+
+    const pixelCount = data.length / 4;
+    const alphaMean = alphaSum / pixelCount;
+    if (alphaMean < 0.08 || visiblePixels === 0) return false;
+
+    const brightnessMean = brightnessSum / visiblePixels;
+    const brightnessVariance = brightnessSqSum / visiblePixels - brightnessMean * brightnessMean;
+    if (brightnessVariance < 24 && brightnessMean > 240) return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function purgeBadSceneImageOverrides(url: string) {
+  const normalized = normalizeImageUrl(url);
+  if (!normalized) return;
+
+  let changed = false;
+  for (const sceneIdText of Object.keys(sceneOverrides)) {
+    const sceneId = Number(sceneIdText);
+    if (!Number.isFinite(sceneId)) continue;
+    const override = sceneOverrides[sceneId];
+    if (!override?.assets) continue;
+
+    const nextAssets = { ...override.assets };
+    let localChange = false;
+    for (const key of SCENE_ASSET_KEYS) {
+      const asset = nextAssets[key];
+      if (!asset || normalizeImageUrl(asset.imageUrl) !== normalized) continue;
+      const nextAsset = { ...asset };
+      delete nextAsset.imageUrl;
+      if (Object.keys(nextAsset).length > 0) {
+        nextAssets[key] = nextAsset;
+      } else {
+        delete nextAssets[key];
+      }
+      localChange = true;
+      changed = true;
+    }
+
+    if (localChange) {
+      const nextOverride = { ...override };
+      if (Object.keys(nextAssets).length > 0) {
+        nextOverride.assets = nextAssets;
+        sceneAssetOverrides[sceneId] = nextAssets;
+      } else {
+        delete nextOverride.assets;
+        delete sceneAssetOverrides[sceneId];
+      }
+      if (Object.keys(nextOverride).length > 0) {
+        sceneOverrides[sceneId] = nextOverride;
+      } else {
+        delete sceneOverrides[sceneId];
+      }
+    }
+  }
+
+  if (changed) {
+    persistSceneOverrides();
+    if (editorOpen && editorTarget === "scene") {
+      populateEditorFields();
+    }
+  }
+}
+
 function drawSceneAssetImage(asset: SceneAssetState, alpha = 1) {
   const image = getSceneAssetImage(asset.imageUrl);
   if (!image || !image.complete || image.naturalWidth === 0) return false;
@@ -2340,9 +2513,6 @@ function drawBackground(scene: SceneLayout, timestamp: number) {
   gradient.addColorStop(1, sky.colorB);
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, width, height);
-  if (sky.imageUrl) {
-    drawSceneAssetImage(sky);
-  }
 
   const cloudOffset = (timestamp * 0.005) % (width + 280);
   drawCloud(width - cloudOffset, 70, 84, 32);
@@ -2354,6 +2524,10 @@ function drawBackground(scene: SceneLayout, timestamp: number) {
   mist.addColorStop(1, scene.palette.mist);
   ctx.fillStyle = mist;
   ctx.fillRect(0, layout.groundY - 180, width, 220);
+
+  if (shouldUseSceneAssetImage(scene.id, sky)) {
+    drawSceneAssetImage(sky);
+  }
 }
 
 function drawSceneProps(scene: SceneLayout, timestamp: number) {
@@ -2392,16 +2566,16 @@ function drawSceneProps(scene: SceneLayout, timestamp: number) {
       break;
   }
 
-  if (prop.imageUrl) {
-    drawSceneAssetImage(prop);
-  }
-
   ctx.globalAlpha = 0.14;
   ctx.fillStyle = "#fff";
   for (let i = 0; i < 3; i++) {
     ctx.beginPath();
     ctx.arc(prop.x + prop.width * (0.22 + i * 0.22), prop.y - 16 + Math.sin(t + i) * 6, 22 + i * 3, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  if (shouldUseSceneAssetImage(scene.id, prop)) {
+    drawSceneAssetImage(prop);
   }
   ctx.restore();
 }
@@ -2415,15 +2589,17 @@ function drawTrack(scene: SceneLayout) {
   track.addColorStop(1, ground.colorB);
   ctx.fillStyle = track;
   ctx.fillRect(0, layout.groundY, width, height - layout.groundY);
-  if (ground.imageUrl) {
-    drawSceneAssetImage(ground);
-  }
+
   ctx.strokeStyle = "rgba(255,255,255,0.12)";
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(0, layout.groundY + 8);
   ctx.lineTo(width, layout.groundY + 8);
   ctx.stroke();
+
+  if (shouldUseSceneAssetImage(scene.id, ground)) {
+    drawSceneAssetImage(ground);
+  }
 }
 
 function drawGate(scene: SceneLayout, timestamp: number) {
@@ -2569,6 +2745,7 @@ function drawPlayer(timestamp: number) {
   ctx.shadowColor = "rgba(0,0,0,0.22)";
   ctx.shadowBlur = 12;
   ctx.globalAlpha = visualOpacity;
+
   ctx.fillStyle = visualColorA;
   roundRect(-18, -15, 36, 36, 15);
   ctx.fill();
@@ -2601,14 +2778,16 @@ function drawPlayer(timestamp: number) {
   ctx.moveTo(10, 17);
   ctx.lineTo(10, 28);
   ctx.stroke();
-  if (avatar.imageUrl) {
-    const image = getSceneAssetImage(avatar.imageUrl);
-    if (image && image.complete && image.naturalWidth > 0) {
-      ctx.save();
-      ctx.globalAlpha = visualOpacity * avatar.opacity;
-      ctx.drawImage(image, -visualWidth / 2, -visualHeight / 2, visualWidth, visualHeight);
-      ctx.restore();
-    }
+
+  if (shouldUseSceneAssetImage(scene.id, avatar)) {
+    drawSceneAssetImage({
+      ...avatar,
+      x: -visualWidth / 2,
+      y: -visualHeight / 2,
+      width: visualWidth,
+      height: visualHeight,
+      opacity: avatar.opacity * visualOpacity,
+    });
   }
   ctx.restore();
 }
