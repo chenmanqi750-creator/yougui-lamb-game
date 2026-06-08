@@ -48,6 +48,20 @@ button {
   height: 100%;
 }
 
+.player-sprite {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 115px;
+  height: 92px;
+  transform-origin: 50% 50%;
+  will-change: transform;
+  pointer-events: none;
+  user-select: none;
+  image-rendering: auto;
+  z-index: 1;
+}
+
 .hud {
   position: absolute;
   top: max(12px, env(safe-area-inset-top));
@@ -257,61 +271,74 @@ button {
   position: absolute;
   pointer-events: auto;
   border: none;
-  min-width: 140px;
-  max-width: min(240px, 42vw);
-  padding: 10px 14px 12px;
-  border-radius: 22px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(255, 245, 218, 0.98));
+  min-width: 220px;
+  max-width: min(320px, 50vw);
+  padding: 14px 18px 18px;
+  border-radius: 28px;
+  background: linear-gradient(180deg, rgba(255, 255, 252, 0.98), rgba(255, 246, 226, 0.99));
   color: #4a3519;
-  box-shadow: 0 14px 30px rgba(69, 41, 0, 0.22);
+  box-shadow: 0 16px 38px rgba(69, 41, 0, 0.18);
   transform: translate(-50%, -100%);
   cursor: pointer;
+  text-align: center;
 }
 
 .dialog-bubble::after {
   content: "";
   position: absolute;
   left: 50%;
-  bottom: -10px;
-  width: 18px;
-  height: 18px;
+  bottom: -9px;
+  width: 20px;
+  height: 20px;
   background: inherit;
   transform: translateX(-50%) rotate(45deg);
-  border-radius: 4px;
-  box-shadow: 2px 2px 10px rgba(69, 41, 0, 0.08);
+  border-radius: 5px;
+  box-shadow: 2px 2px 10px rgba(69, 41, 0, 0.06);
 }
 
 .dialog-bubble__speaker {
-  display: inline-block;
-  margin-bottom: 4px;
-  padding: 3px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto 8px;
+  padding: 6px 14px;
   border-radius: 999px;
-  background: rgba(255, 209, 115, 0.9);
+  background: linear-gradient(180deg, #ffd86a, #f0ab2f);
   color: #5a3900;
-  font-size: 11px;
+  font-size: 15px;
   font-weight: 900;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.02em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
 }
 
 .dialog-bubble__text {
-  line-height: 1.45;
-  font-size: 14px;
-  font-weight: 700;
+  line-height: 1.2;
+  font-size: 18px;
+  font-weight: 900;
   word-break: break-word;
   white-space: pre-wrap;
 }
 
 .dialog-bubble--hint {
-  border: 1px solid rgba(120, 74, 15, 0.12);
+  min-width: 180px;
+  max-width: min(240px, 42vw);
+  padding: 12px 16px 14px;
+  border: 1px solid rgba(120, 74, 15, 0.10);
   animation: bubbleFloat 1.3s ease-in-out infinite;
 }
 
 .dialog-bubble--hint .dialog-bubble__speaker {
-  background: rgba(255, 188, 72, 0.9);
+  display: none;
 }
 
 .dialog-bubble--dialog {
   border: 2px solid rgba(196, 117, 38, 0.22);
+}
+
+.dialog-bubble--hint .dialog-bubble__text {
+  font-size: 16px;
+  line-height: 1;
+  letter-spacing: 0.08em;
 }
 
 .dialog-bubble.hidden {
@@ -639,6 +666,14 @@ button {
   font-weight: 700;
 }
 
+.scene-editor__check--notice {
+  margin: 6px 0 16px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: rgba(255, 233, 189, 0.74);
+  border: 1px solid rgba(188, 126, 29, 0.16);
+}
+
 .scene-editor__check input {
   width: 18px;
   height: 18px;
@@ -662,6 +697,24 @@ button {
 .scene-editor__actions .confirm-button,
 .scene-editor__actions .ghost-button {
   min-height: 44px;
+}
+
+.scene-editor__transfer {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(123, 77, 22, 0.22);
+}
+
+.scene-editor__transfer-title {
+  margin-bottom: 8px;
+  color: #7b4d16;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.scene-editor__actions--transfer {
+  margin-top: 0;
 }
 
 .scene-editor__status {
