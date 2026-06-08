@@ -55,6 +55,9 @@ export type UiCopy = {
   editorSceneAssetFileLabel: string;
   editorSceneAssetLockedLabel: string;
   editorSceneAssetPersistLabel: string;
+  editorDeveloperModeLabel: string;
+  editorDeveloperModeOn: string;
+  editorDeveloperModeOff: string;
   editorSceneAssetApply: string;
   editorSceneAssetReset: string;
   editorSceneAssetTip: string;
@@ -130,6 +133,9 @@ export const UI_COPY: Record<Language, UiCopy> = {
     editorSceneAssetFileLabel: "上传照片",
     editorSceneAssetLockedLabel: "锁定位置",
     editorSceneAssetPersistLabel: "永久保存到本地",
+    editorDeveloperModeLabel: "开发者模式",
+    editorDeveloperModeOn: "开发者模式已开启：可无视空气墙直接前进",
+    editorDeveloperModeOff: "开发者模式已关闭：需要按流程触发对话",
     editorSceneAssetApply: "应用修改",
     editorSceneAssetReset: "恢复默认",
     editorSceneAssetTip: "点击画布中的天空、地面、房屋或主角，编辑器会自动跳到对应项。",
@@ -204,6 +210,9 @@ export const UI_COPY: Record<Language, UiCopy> = {
     editorSceneAssetFileLabel: "Upload Photo",
     editorSceneAssetLockedLabel: "Lock Position",
     editorSceneAssetPersistLabel: "Save locally",
+    editorDeveloperModeLabel: "Developer Mode",
+    editorDeveloperModeOn: "Developer mode is on: you can ignore air walls and move on.",
+    editorDeveloperModeOff: "Developer mode is off: follow the dialogue flow.",
     editorSceneAssetApply: "Apply Changes",
     editorSceneAssetReset: "Restore Default",
     editorSceneAssetTip: "Click the sky, ground, house, or main character on the canvas, and the editor will jump to that item.",

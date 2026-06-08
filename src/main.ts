@@ -10,17 +10,30 @@ import {
   type MapNpcOverride,
   type MapNpcOverrides,
 } from "./data/map";
+import {
+  STORY_BACKGROUND_IMAGE_URL,
+  getStoryNpcImageUrl,
+  getStoryPropImageUrl,
+} from "./data/storyAssets";
 import { createDialogBubble, type DialogBubbleApi } from "./dialogBubble";
 
 type SaveState = {
   sceneIndex: number;
   sceneProgress: number;
   sceneUnlocked: boolean;
+  unlockedScenes?: boolean[];
   rewardPending: boolean;
   rewardShown: boolean;
   language: Language;
+  developerMode?: boolean;
   mode?: "story" | "map";
   mapPlayerX?: number;
+};
+
+type EditableStorageBundle = {
+  version: 1;
+  exportedAt: string;
+  storage: Partial<Record<string, string>>;
 };
 
 type InputState = {
@@ -85,7 +98,7 @@ type SceneOverride = {
 
 type SceneOverrides = Record<number, SceneOverride>;
 
-type SceneAssetKey = "sky" | "ground" | "prop" | "player";
+type SceneAssetKey = "background" | "prop" | "npc" | "player";
 
 type SceneAssetOverride = {
   name?: string;
@@ -119,6 +132,7 @@ type EditorTarget = "story" | "map" | "scene";
 
 const app = document.getElementById("app") as HTMLDivElement;
 const canvas = document.getElementById("game-canvas") as HTMLCanvasElement;
+const playerSprite = document.getElementById("player-sprite") as HTMLImageElement;
 const stageText = document.getElementById("stage-text") as HTMLDivElement;
 const hintText = document.getElementById("hint-text") as HTMLDivElement;
 const orientationOverlay = document.getElementById("orientation-overlay") as HTMLDivElement;
@@ -166,6 +180,9 @@ const editorSceneAssetImage = document.getElementById("editor-scene-asset-image"
 const editorSceneAssetFile = document.getElementById("editor-scene-asset-file") as HTMLInputElement;
 const editorSceneAssetLocked = document.getElementById("editor-scene-asset-locked") as HTMLInputElement;
 const editorSceneAssetPersist = document.getElementById("editor-scene-asset-persist") as HTMLInputElement;
+const editorDeveloperModeTop = document.getElementById("editor-developer-mode-top") as HTMLInputElement | null;
+const editorDeveloperMode =
+  editorDeveloperModeTop ?? (document.getElementById("editor-developer-mode") as HTMLInputElement | null);
 const editorSceneAssetApply = document.getElementById("editor-scene-asset-apply") as HTMLButtonElement;
 const editorSceneAssetReset = document.getElementById("editor-scene-asset-reset") as HTMLButtonElement;
 const editorMapSelect = document.getElementById("editor-map-select") as HTMLSelectElement;
@@ -177,6 +194,9 @@ const editorMapY = document.getElementById("editor-map-y") as HTMLInputElement;
 const editorMapLocked = document.getElementById("editor-map-locked") as HTMLInputElement;
 const editorMapApplyButton = document.getElementById("editor-map-apply") as HTMLButtonElement;
 const editorMapResetButton = document.getElementById("editor-map-reset") as HTMLButtonElement;
+const editorExportButton = document.getElementById("editor-export") as HTMLButtonElement;
+const editorImportButton = document.getElementById("editor-import") as HTMLButtonElement;
+const editorImportFile = document.getElementById("editor-import-file") as HTMLInputElement;
 const editorApplyButton = document.getElementById("editor-apply") as HTMLButtonElement;
 const editorResetButton = document.getElementById("editor-reset") as HTMLButtonElement;
 const editorStatus = document.getElementById("editor-status") as HTMLDivElement;
@@ -218,6 +238,9 @@ const editorSceneAssetImageLabel = document.getElementById("editor-scene-asset-i
 const editorSceneAssetFileLabel = document.getElementById("editor-scene-asset-file-label") as HTMLSpanElement;
 const editorSceneAssetLockedLabel = document.getElementById("editor-scene-asset-locked-label") as HTMLSpanElement;
 const editorSceneAssetPersistLabel = document.getElementById("editor-scene-asset-persist-label") as HTMLSpanElement;
+const editorDeveloperModeTopLabel = document.getElementById("editor-developer-mode-top-label") as HTMLSpanElement | null;
+const editorDeveloperModeLabel =
+  (editorDeveloperModeTopLabel ?? (document.getElementById("editor-developer-mode-label") as HTMLSpanElement | null));
 const editorSceneAssetTip = document.getElementById("editor-scene-asset-tip") as HTMLDivElement;
 const joystickBase = document.getElementById("joystick-base") as HTMLDivElement;
 const joystickThumb = document.getElementById("joystick-thumb") as HTMLDivElement;
@@ -251,38 +274,54 @@ const SPEED = 250;
 const JUMP_SPEED = 620;
 const REUNION_DURATION = 2200;
 const JOYSTICK_MAX_DISTANCE = 48;
+const PLAYER_SPRITE_VERSION = "20260608-12";
+const SCENE_ASSET_VERSION = "20260608-16";
+const SCENE_ASSET_MIGRATION_KEY = "yougui-lamb-game-scene-assets-migrated-v1";
+const PLAYER_IDLE_IMAGE_URL = `/assets/player-idle.png?v=${PLAYER_SPRITE_VERSION}`;
+const PLAYER_RUN_IMAGE_URL = `/assets/player-run.gif?v=${PLAYER_SPRITE_VERSION}`;
+const PLAYER_DRAW_WIDTH = 115;
+const PLAYER_DRAW_HEIGHT = 92;
 const SAVE_VERSION = 3;
 const EDITOR_SAVE_KEY = "yougui-lamb-game-scene-overrides-v3";
 const MAP_EDITOR_SAVE_KEY = "yougui-lamb-game-map-overrides-v3";
 const LANGUAGE_KEY = "yougui-lamb-game-language-v1";
-const SCENE_ASSET_KEYS: SceneAssetKey[] = ["sky", "ground", "prop", "player"];
+const EDITABLE_STORAGE_KEYS = [SAVE_KEY, EDITOR_SAVE_KEY, MAP_EDITOR_SAVE_KEY, LANGUAGE_KEY] as const;
+const SCENE_ASSET_KEYS: SceneAssetKey[] = ["background", "prop", "npc", "player"];
+const EDITOR_SCENE_ASSET_KEYS: SceneAssetKey[] = ["background", "prop", "npc"];
 let language: Language = loadLanguage();
 
 let sceneOverrides = loadSceneOverrides();
 let sceneAssetOverrides = loadSceneAssetOverrides();
+migrateSceneBackdropDefaults();
 let layout = buildLayout();
 let mapOverrides = loadMapOverrides();
 let mapLayout = buildMapLayout();
 let gameMode: GameMode = "story";
 let sceneIndex = 0;
 let sceneUnlocked = false;
+let sceneUnlockStates = new Array(SCENES.length).fill(false);
 let rewardPending = false;
 let rewardShown = false;
+let developerMode = false;
 let dialogOpen = false;
 let activeDialogSceneIndex = 0;
 let dialogLineIndex = 0;
 let reunionMode = false;
 let reunionStart = 0;
+let gateRevealUntil = 0;
 let cameraX = 0;
 let lastTime = performance.now();
+let lastPlayerMotionAt = performance.now();
 let dpr = window.devicePixelRatio || 1;
 let saveTimer: number | undefined;
 let joystickPointerId: number | null = null;
+let joystickActive = false;
+let clearJoystickStateRef: (() => void) | null = null;
 let joystickCenterX = 0;
 let joystickCenterY = 0;
 let editorOpen = false;
 let editorTarget: EditorTarget = "story";
-let selectedSceneAssetKey: SceneAssetKey = "sky";
+let selectedSceneAssetKey: SceneAssetKey = "background";
 let sceneAssetPersistEnabled = true;
 let selectedMapNpcId = MAP_NPCS[0]?.id ?? 0;
 let mapModalNpcId: number | null = null;
@@ -300,10 +339,17 @@ const sceneImageVisibilityCache = new Map<string, boolean>();
 const saved = loadSave();
 if (saved) {
   sceneIndex = clamp(saved.sceneIndex, 0, SCENES.length - 1);
-  sceneUnlocked = saved.sceneUnlocked;
+  if (Array.isArray(saved.unlockedScenes) && saved.unlockedScenes.length) {
+    sceneUnlockStates = SCENES.map((_, index) => Boolean(saved.unlockedScenes?.[index]));
+  } else {
+    sceneUnlockStates = new Array(SCENES.length).fill(false);
+    sceneUnlockStates[sceneIndex] = saved.sceneUnlocked;
+  }
+  sceneUnlocked = Boolean(sceneUnlockStates[sceneIndex]);
   rewardShown = saved.rewardShown;
   rewardPending = saved.rewardShown ? false : saved.rewardPending ?? sceneIndex === SCENES.length - 1;
   language = saved.language ?? language;
+  developerMode = false;
   gameMode = saved.mode === "map" ? "map" : "story";
 }
 
@@ -328,9 +374,9 @@ requestAnimationFrame(loop);
 function buildLayout(): Layout {
   const viewW = Math.max(320, window.innerWidth);
   const viewH = Math.max(240, window.innerHeight);
-  const usableWidth = Math.max(760, Math.round(viewW * 0.96));
-  const sceneGap = Math.max(56, Math.round(viewW * 0.1));
-  const startPadding = Math.max(60, Math.round(viewW * 0.1));
+  const usableWidth = Math.max(980, Math.round(viewW * 1.32));
+  const sceneGap = Math.max(20, Math.round(viewW * 0.03));
+  const startPadding = Math.max(90, Math.round(viewW * 0.08));
   const groundY = getBaseGroundY(viewH);
   const scenes: SceneLayout[] = [];
   let cursor = startPadding;
@@ -384,7 +430,10 @@ function resolveMapNpcData(baseNpc: MapNpcDefinition, groundY: number): MapNpcRu
   const x = typeof override?.x === "number" ? override.x : baseNpc.defaultX;
   const y = typeof override?.y === "number" ? override.y : groundY - baseNpc.defaultY;
   const locked = typeof override?.locked === "boolean" ? override.locked : baseNpc.locked;
-  const imageUrl = normalizeImageUrl(languageOverride?.imageUrl) || createMapNpcImage(baseNpc, title, intro);
+  const imageUrl =
+    normalizeImageUrl(languageOverride?.imageUrl) ||
+    getStoryNpcImageUrl(baseNpc.kind) ||
+    createMapNpcImage(baseNpc, title, intro);
 
   return {
     ...baseNpc,
@@ -626,19 +675,46 @@ function setupButtons() {
     if (npcId === null || npcId === undefined) return;
     focusMapNpcInEditor(npcId);
   });
+  bindTapButton(editorExportButton, exportEditableData);
+  bindTapButton(editorImportButton, () => editorImportFile.click());
   bindTapButton(confirmDialogButton, confirmCard);
   bindTapButton(closeRewardButton, () => setModalVisible(rewardModal, false));
   bindTapButton(restartButton, restartGame);
+
+  editorImportFile.addEventListener("change", async () => {
+    const file = editorImportFile.files?.[0];
+    if (!file) return;
+    try {
+      await importEditableData(file);
+    } catch (error) {
+      console.error(error);
+      setEditorStatus(language === "en" ? "Import failed" : "导入失败，请确认 JSON 文件格式正确");
+    } finally {
+      editorImportFile.value = "";
+    }
+  });
 }
 
 function setupJoystick() {
   refreshJoystickCenter();
   resetJoystickThumb();
 
+  const clearJoystickState = () => {
+    joystickPointerId = null;
+    joystickActive = false;
+    input.moveAxis = 0;
+    resetJoystickThumb();
+  };
+  clearJoystickStateRef = clearJoystickState;
+
   joystickBase.addEventListener("pointerdown", (event) => {
     if (event.pointerType === "mouse" && event.button !== 0) return;
     event.preventDefault();
+    if (joystickPointerId !== null) {
+      clearJoystickState();
+    }
     joystickPointerId = event.pointerId;
+    joystickActive = true;
     joystickBase.setPointerCapture(event.pointerId);
     updateJoystick(event.clientX, event.clientY);
   });
@@ -652,13 +728,24 @@ function setupJoystick() {
   const release = (event: PointerEvent) => {
     if (joystickPointerId !== event.pointerId) return;
     event.preventDefault();
-    joystickPointerId = null;
-    input.moveAxis = 0;
-    resetJoystickThumb();
+    clearJoystickState();
   };
 
   window.addEventListener("pointerup", release);
   window.addEventListener("pointercancel", release);
+  document.addEventListener("pointerup", release);
+  document.addEventListener("pointercancel", release);
+  joystickBase.addEventListener("pointerup", release);
+  joystickBase.addEventListener("pointercancel", release);
+  joystickBase.addEventListener("lostpointercapture", () => {
+    clearJoystickState();
+  });
+  window.addEventListener("blur", () => {
+    clearJoystickState();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearJoystickState();
+  });
 }
 
 function setupCanvasClicks() {
@@ -751,6 +838,7 @@ function updateJoystick(clientX: number, clientY: number) {
   const angle = Math.atan2(dy, dx);
   const thumbX = Math.cos(angle) * clampedDistance;
   const thumbY = Math.sin(angle) * clampedDistance;
+  joystickActive = true;
   input.moveAxis = clamp(thumbX / JOYSTICK_MAX_DISTANCE, -1, 1);
   joystickThumb.style.transform = `translate(${thumbX}px, ${thumbY}px)`;
 }
@@ -819,6 +907,10 @@ function wrapCanvasText(text: string, x: number, y: number, maxWidth: number, li
 function update(dt: number, timestamp: number) {
   repairRuntimeState();
 
+  if (!joystickActive && Math.abs(input.moveAxis) > 0.001) {
+    input.moveAxis = 0;
+  }
+
   if (window.innerWidth < window.innerHeight) {
     orientationOverlay.classList.remove("hidden");
     bubble.hide();
@@ -830,7 +922,7 @@ function update(dt: number, timestamp: number) {
   orientationOverlay.classList.add("hidden");
 
   if (gameMode === "story") {
-    const scene = layout.scenes[sceneIndex];
+  const scene = layout.scenes[sceneIndex];
 
     if (dialogOpen) {
       player.vx = 0;
@@ -874,9 +966,13 @@ function update(dt: number, timestamp: number) {
     }
 
     const keyboardAxis = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-    const horizontal = clamp(input.moveAxis + keyboardAxis, -1, 1);
+    const joystickAxis = joystickActive ? input.moveAxis : 0;
+    const horizontal = clamp(joystickAxis + keyboardAxis, -1, 1);
     if (horizontal !== 0) player.facing = horizontal > 0 ? 1 : -1;
     player.vx = horizontal * SPEED;
+    if (Math.abs(horizontal) > 0.05) {
+      lastPlayerMotionAt = timestamp;
+    }
 
     if (input.jumpQueued && player.onGround) {
       player.vy = -JUMP_SPEED;
@@ -885,8 +981,12 @@ function update(dt: number, timestamp: number) {
     input.jumpQueued = false;
 
     player.vy += GRAVITY * dt;
+    const prevPlayerX = player.x;
     player.x += player.vx * dt;
     player.y += player.vy * dt;
+    if (Math.abs(player.x - prevPlayerX) > 0.2) {
+      lastPlayerMotionAt = timestamp;
+    }
 
     const floorY = layout.groundY - player.height;
     if (player.y >= floorY) {
@@ -896,9 +996,28 @@ function update(dt: number, timestamp: number) {
     }
 
     const leftBound = scene.startX + 10;
-    if (player.x < leftBound) {
+    if (sceneIndex === 0 && player.x < leftBound) {
       player.x = leftBound;
       player.vx = 0;
+    }
+
+    if (sceneIndex > 0 && player.x < scene.startX - 40) {
+      clearMovementInput();
+      sceneIndex -= 1;
+      const previousScene = layout.scenes[sceneIndex];
+      sceneUnlocked = Boolean(sceneUnlockStates[sceneIndex]);
+      gateRevealUntil = 0;
+      player.x = previousScene.endX - 80;
+      player.y = layout.groundY - player.height;
+      player.vx = 0;
+      player.vy = 0;
+      player.onGround = true;
+      cameraX = clampStoryCameraX(previousScene, player.x - window.innerWidth * 0.35);
+      setRewardClaimVisible(false);
+      updateBubble();
+      syncUi();
+      scheduleSave();
+      return;
     }
 
     if (!sceneUnlocked) {
@@ -907,6 +1026,7 @@ function update(dt: number, timestamp: number) {
       if (player.x + player.width > wallX && player.x < wallX + wallWidth) {
         player.x = wallX - player.width - 1;
         player.vx = Math.min(player.vx, 0);
+        gateRevealUntil = timestamp + 700;
       }
     }
 
@@ -930,9 +1050,13 @@ function update(dt: number, timestamp: number) {
 
   if (!rewardModalVisible() && !mapModalVisible()) {
     const keyboardAxis = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-    const horizontal = clamp(input.moveAxis + keyboardAxis, -1, 1);
+    const joystickAxis = joystickActive ? input.moveAxis : 0;
+    const horizontal = clamp(joystickAxis + keyboardAxis, -1, 1);
     if (horizontal !== 0) player.facing = horizontal > 0 ? 1 : -1;
     player.vx = horizontal * SPEED;
+    if (Math.abs(horizontal) > 0.05) {
+      lastPlayerMotionAt = timestamp;
+    }
 
     if (input.jumpQueued && player.onGround) {
       player.vy = -JUMP_SPEED;
@@ -941,8 +1065,12 @@ function update(dt: number, timestamp: number) {
     input.jumpQueued = false;
 
     player.vy += GRAVITY * dt;
+    const prevPlayerX = player.x;
     player.x += player.vx * dt;
     player.y += player.vy * dt;
+    if (Math.abs(player.x - prevPlayerX) > 0.2) {
+      lastPlayerMotionAt = timestamp;
+    }
 
     const floorY = mapLayout.groundY - player.height;
     if (player.y >= floorY) {
@@ -975,7 +1103,8 @@ function updateBubble() {
     return;
   }
 
-  const shouldShow = dialogOpen || (!sceneUnlocked && isNearInteractable(scene));
+  const npc = getSceneAssetState(scene, "npc");
+  const shouldShow = dialogOpen || !sceneUnlocked || (editorOpen && editorTarget === "scene");
   if (!shouldShow) {
     bubble.hide();
     return;
@@ -983,11 +1112,11 @@ function updateBubble() {
 
   bubble.setState({
     visible: true,
-    x: scene.npcX - cameraX,
-    y: layout.groundY - 126,
+    x: npc.x + npc.width / 2 - cameraX,
+    y: npc.y - 34,
     mode: dialogOpen ? "dialog" : "hint",
-    speaker: dialogOpen ? scene.cardTitle : uiText("hintInteract"),
-    text: dialogOpen ? scene.dialogue[Math.min(dialogLineIndex, scene.dialogue.length - 1)] : uiText("hintInteract"),
+    speaker: dialogOpen ? scene.cardTitle : "",
+    text: dialogOpen ? scene.dialogue[Math.min(dialogLineIndex, scene.dialogue.length - 1)] : "……",
   });
 }
 
@@ -1055,53 +1184,30 @@ function sanitizeStorySceneAssets(scene: SceneLayout) {
   const override = sceneOverrides[scene.id];
   const assets = override?.assets;
   if (!assets) return;
-
-  const safeMarginX = Math.max(240, scene.width * 0.35);
-  const safeMarginY = Math.max(180, window.innerHeight * 0.35);
-  const nextAssets = { ...assets };
-  let changed = false;
-
-  const pruneIfOffscreen = (key: "prop" | "player") => {
-    const asset = nextAssets[key];
-    if (!asset) return;
+  const changedKeys: SceneAssetKey[] = [];
+  for (const key of ["prop", "npc", "player"] as const) {
+    const asset = assets[key];
+    if (!asset) continue;
     const current = getSceneAssetState(scene, key);
-    const offscreen =
+    if (
       !Number.isFinite(current.x) ||
       !Number.isFinite(current.y) ||
-      current.x + current.width < scene.startX - safeMarginX ||
-      current.x > scene.endX + safeMarginX ||
-      current.y + current.height < -safeMarginY ||
-      current.y > window.innerHeight + safeMarginY;
-
-    if (offscreen) {
-      delete nextAssets[key];
+      !Number.isFinite(current.width) ||
+      !Number.isFinite(current.height)
+    ) {
+      delete assets[key];
       delete sceneAssetOverrides[scene.id]?.[key];
-      changed = true;
+      changedKeys.push(key);
     }
-  };
-
-  pruneIfOffscreen("prop");
-  pruneIfOffscreen("player");
-
-  if (!changed) return;
-
-  if (Object.keys(nextAssets).length > 0) {
-    sceneOverrides[scene.id] = {
-      ...override,
-      assets: nextAssets,
-    };
-    sceneAssetOverrides[scene.id] = nextAssets;
-  } else {
-    const nextOverride = { ...override };
-    delete nextOverride.assets;
-    if (Object.keys(nextOverride).length > 0) {
-      sceneOverrides[scene.id] = nextOverride;
-    } else {
-      delete sceneOverrides[scene.id];
-    }
-    delete sceneAssetOverrides[scene.id];
   }
 
+  if (changedKeys.length === 0) return;
+
+  sceneOverrides[scene.id] = {
+    ...override,
+    assets: { ...assets },
+  };
+  sceneAssetOverrides[scene.id] = { ...assets };
   persistSceneOverrides();
   if (editorOpen && editorTarget === "scene") {
     populateEditorFields();
@@ -1150,13 +1256,15 @@ function confirmCard() {
   if (scene.special === "reunion") {
     reunionMode = true;
     reunionStart = performance.now();
-    sceneUnlocked = false;
+    sceneUnlockStates[activeDialogSceneIndex] = true;
+    sceneUnlocked = Boolean(sceneUnlockStates[sceneIndex]);
     persist();
     syncUi();
     return;
   }
 
-  sceneUnlocked = true;
+  sceneUnlockStates[activeDialogSceneIndex] = true;
+  sceneUnlocked = Boolean(sceneUnlockStates[sceneIndex]);
   persist();
   syncUi();
 }
@@ -1166,6 +1274,7 @@ function claimRewardCard() {
 
   rewardPending = false;
   rewardShown = true;
+  sceneUnlockStates[sceneIndex] = true;
   sceneUnlocked = true;
   setRewardClaimVisible(false);
   renderRewardModal();
@@ -1176,9 +1285,11 @@ function claimRewardCard() {
 
 function advanceScene() {
   if (sceneIndex >= SCENES.length - 1) return;
+  clearMovementInput();
   sceneIndex += 1;
-  sceneUnlocked = false;
+  gateRevealUntil = 0;
   const scene = layout.scenes[sceneIndex];
+  sceneUnlocked = Boolean(sceneUnlockStates[sceneIndex]);
   player.x = scene.startX + 60;
   player.y = layout.groundY - player.height;
   player.vx = 0;
@@ -1200,16 +1311,26 @@ function advanceScene() {
   syncUi();
 }
 
+function clearMovementInput() {
+  input.moveAxis = 0;
+  input.left = false;
+  input.right = false;
+  input.jumpQueued = false;
+  if (clearJoystickStateRef) {
+    clearJoystickStateRef();
+  }
+}
+
 function isNpcHit(scene: SceneLayout, clientX: number, clientY: number) {
-  const rect = canvas.getBoundingClientRect();
-  const x = ((clientX - rect.left) / rect.width) * window.innerWidth + cameraX;
-  const y = ((clientY - rect.top) / rect.height) * window.innerHeight;
-  const npcTop = layout.groundY - 160;
-  return Math.abs(x - scene.npcX) < 72 && y > npcTop && y < layout.groundY + 20;
+  const npc = getSceneAssetState(scene, "npc");
+  const point = toScenePoint(clientX, clientY);
+  return point.x >= npc.x && point.x <= npc.x + npc.width && point.y >= npc.y && point.y <= npc.y + npc.height;
 }
 
 function isNearInteractable(scene: SceneLayout) {
-  return Math.abs(player.x - scene.npcX) < scene.width * 0.14;
+  const npc = getSceneAssetState(scene, "npc");
+  const centerX = npc.x + npc.width / 2;
+  return Math.abs(player.x - centerX) < Math.max(scene.width * 0.12, npc.width * 0.75);
 }
 
 function findMapNpcHit(clientX: number, clientY: number) {
@@ -1256,6 +1377,7 @@ function getMapNpcHitRadius(npc: MapNpcRuntime) {
 }
 
 function enterMapMode() {
+  clearMovementInput();
   gameMode = "map";
   mapLayout = buildMapLayout();
   player.x = Math.max(80, (mapLayout.npcs[0]?.x ?? 240) - 120);
@@ -1336,6 +1458,21 @@ function setupEditor() {
 
   editorSceneSelect.addEventListener("change", () => {
     if (editorTarget === "map") return;
+    if (editorTarget === "scene") {
+      const selected = Number(editorSceneSelect.value);
+      if (Number.isFinite(selected)) {
+        sceneIndex = clamp(selected, 0, SCENES.length - 1);
+        sceneUnlocked = Boolean(sceneUnlockStates[sceneIndex]);
+        gateRevealUntil = 0;
+        const scene = layout.scenes[sceneIndex];
+        player.x = scene.startX + 60;
+        player.y = layout.groundY - player.height;
+        player.vx = 0;
+        player.vy = 0;
+        player.onGround = true;
+        cameraX = clampStoryCameraX(scene, player.x - window.innerWidth * 0.35);
+      }
+    }
     refreshEditorOptions();
     populateEditorFields();
     setEditorStatus(getEditorEditingMessage());
@@ -1369,6 +1506,17 @@ function setupEditor() {
     sceneAssetPersistEnabled = editorSceneAssetPersist.checked;
     setEditorStatus(sceneAssetPersistEnabled ? getSceneAssetEditingMessage() : uiText("editorSceneAssetTempSaved"));
   });
+
+  if (editorDeveloperMode) {
+    editorDeveloperMode.checked = developerMode;
+    editorDeveloperMode.addEventListener("change", () => {
+      developerMode = editorDeveloperMode.checked;
+      if (editorDeveloperModeLabel) editorDeveloperModeLabel.textContent = uiText("editorDeveloperModeLabel");
+      persist();
+      setEditorStatus(developerMode ? uiText("editorDeveloperModeOn") : uiText("editorDeveloperModeOff"));
+      syncUi();
+    });
+  }
 
     const liveSceneAssetInputs = [
       editorSceneAssetX,
@@ -1408,13 +1556,18 @@ function refreshEditorOptions() {
 
   const sceneIndexValue = Number(sceneSelectValue);
   const selectedScene = layout.scenes[Number.isNaN(sceneIndexValue) ? sceneIndex : sceneIndexValue] ?? layout.scenes[sceneIndex];
-  const sceneAssets = getSceneAssetStates(selectedScene);
+  const sceneAssets = getSceneAssetStates(selectedScene).filter((asset) =>
+    EDITOR_SCENE_ASSET_KEYS.includes(asset.key)
+  );
   editorSceneAssetSelect.innerHTML = sceneAssets
     .map((asset) => `<option value="${asset.key}">${escapeHtml(asset.name)}</option>`)
     .join("");
+  if (!EDITOR_SCENE_ASSET_KEYS.includes(selectedSceneAssetKey)) {
+    selectedSceneAssetKey = "background";
+  }
   editorSceneAssetSelect.value = sceneAssets.some((asset) => asset.key === sceneAssetSelectValue)
     ? sceneAssetSelectValue
-    : sceneAssets[0]?.key ?? "sky";
+    : sceneAssets[0]?.key ?? "background";
   selectedSceneAssetKey = parseSceneAssetKey(editorSceneAssetSelect.value);
 }
 
@@ -1426,6 +1579,11 @@ function syncEditorSelection() {
       populateEditorFields();
     }
   } else if (editorTarget === "scene") {
+    const selectedScene = Number(editorSceneSelect.value);
+    if (selectedScene !== sceneIndex) {
+      editorSceneSelect.value = String(sceneIndex);
+      populateEditorFields();
+    }
     const selected = parseSceneAssetKey(editorSceneAssetSelect.value);
     if (selected !== selectedSceneAssetKey) {
       editorSceneAssetSelect.value = selectedSceneAssetKey;
@@ -1465,13 +1623,13 @@ function populateEditorFields() {
       selectedSceneAssetKey = selectedAsset.key;
     }
     editorSceneSelect.value = String(selectedScene.id);
-    editorSceneAssetSelect.value = selectedAsset?.key ?? "sky";
+    editorSceneAssetSelect.value = selectedAsset?.key ?? "background";
     editorSceneAssetName.value = selectedAsset?.name ?? "";
     editorSceneAssetX.value = String(Math.round(selectedAsset?.x ?? 0));
     editorSceneAssetY.value = String(Math.round(selectedAsset?.y ?? 0));
     editorSceneAssetWidth.value = String(Math.round(selectedAsset?.width ?? 0));
     editorSceneAssetHeight.value = String(Math.round(selectedAsset?.height ?? 0));
-    updateSceneAssetScaleField(selectedScene, selectedAsset?.key ?? "sky");
+    updateSceneAssetScaleField(selectedScene, selectedAsset?.key ?? "background");
     editorSceneAssetColorA.value = normalizeColorForInput(selectedAsset?.colorA ?? "#ffffff");
     editorSceneAssetColorB.value = normalizeColorForInput(selectedAsset?.colorB ?? "#ffffff");
     editorSceneAssetOpacity.value = String(Math.round((selectedAsset?.opacity ?? 1) * 100));
@@ -1847,15 +2005,13 @@ function parseEditorTarget(value: string): EditorTarget {
 }
 
 function parseSceneAssetKey(value: string): SceneAssetKey {
-  return (SCENE_ASSET_KEYS as string[]).includes(value) ? (value as SceneAssetKey) : "sky";
+  return (SCENE_ASSET_KEYS as string[]).includes(value) ? (value as SceneAssetKey) : "background";
 }
 
 function getSceneAssetLabel(scene: SceneLayout, key: SceneAssetKey) {
   switch (key) {
-    case "sky":
-      return language === "en" ? "Sky" : "天空";
-    case "ground":
-      return language === "en" ? "Ground" : "地面";
+    case "background":
+      return language === "en" ? "Backdrop" : "天空+地面";
     case "prop":
       switch (scene.kind) {
         case "house":
@@ -1878,6 +2034,28 @@ function getSceneAssetLabel(scene: SceneLayout, key: SceneAssetKey) {
           return language === "en" ? "Reward Arch" : "奖励装置";
       }
       return language === "en" ? "Scene Prop" : "场景物件";
+    case "npc":
+      switch (scene.kind) {
+        case "house":
+          return language === "en" ? "Pottery House NPC" : "陶屋NPC";
+        case "pig":
+          return language === "en" ? "Red Pottery Pig" : "红陶猪";
+        case "sheep-zun":
+          return language === "en" ? "Gray Pottery Reclining Sheep Zun" : "汉灰陶卧羊尊";
+        case "dog":
+          return language === "en" ? "Han Pottery Stove Dog" : "东汉陶灶狗";
+        case "wine-zun":
+          return language === "en" ? "Painted Pottery Reclining Sheep Zun" : "彩绘陶卧羊尊";
+        case "figurine":
+          return language === "en" ? "Pottery Figurine" : "陶俑";
+        case "brown-sheep":
+          return language === "en" ? "Brown-Glazed Sheep" : "褐釉陶羊";
+        case "mother-sheep":
+          return language === "en" ? "Mother Sheep" : "陶母羊";
+        case "reward":
+          return language === "en" ? "Reward Card" : "奖励卡";
+      }
+      return language === "en" ? "Scene NPC" : "场景NPC";
     case "player":
       return language === "en" ? "Little Sheep" : "陶幼羊";
   }
@@ -1903,23 +2081,57 @@ function getScenePropBox(scene: SceneLayout) {
   const baseY = layout.groundY;
   switch (scene.kind) {
     case "house":
-      return { x: scene.startX + scene.width * 0.42 - 140, y: baseY - 164, width: 280, height: 150 };
+      return { x: scene.startX + scene.width * 0.22 - 180, y: baseY - 240, width: 360, height: 240 };
     case "pig":
-      return { x: scene.startX + scene.width * 0.18 - 120, y: baseY - 116, width: 240, height: 104 };
+      return { x: scene.startX + scene.width * 0.1 - 140, y: baseY - 110, width: 280, height: 110 };
     case "sheep-zun":
-      return { x: scene.startX + scene.width * 0.42 - 86, y: baseY - 116, width: 172, height: 122 };
+      return { x: scene.startX + scene.width * 0.26 - 150, y: baseY - 220, width: 300, height: 220 };
     case "dog":
-      return { x: scene.startX + scene.width * 0.42 - 104, y: baseY - 102, width: 208, height: 94 };
+      return { x: scene.startX + scene.width * 0.25 - 150, y: baseY - 170, width: 300, height: 170 };
     case "wine-zun":
-      return { x: scene.startX + scene.width * 0.42 - 128, y: baseY - 154, width: 256, height: 136 };
+      return { x: scene.startX + scene.width * 0.28 - 170, y: baseY - 220, width: 340, height: 220 };
     case "figurine":
-      return { x: scene.startX + scene.width * 0.42 - 110, y: baseY - 144, width: 220, height: 128 };
+      return { x: scene.startX + scene.width * 0.28 - 110, y: baseY - 180, width: 220, height: 180 };
     case "brown-sheep":
-      return { x: scene.startX + scene.width * 0.42 - 130, y: baseY - 122, width: 260, height: 114 };
+      return { x: scene.startX + scene.width * 0.28 - 160, y: baseY - 170, width: 320, height: 170 };
     case "mother-sheep":
-      return { x: scene.startX + scene.width * 0.42 - 78, y: baseY - 176, width: 156, height: 180 };
+      return { x: scene.startX + scene.width * 0.34 - 150, y: baseY - 220, width: 300, height: 220 };
     case "reward":
       return { x: scene.startX + scene.width * 0.42 - 112, y: baseY - 176, width: 224, height: 164 };
+  }
+}
+
+function getSceneBackgroundBox() {
+  return {
+    x: 0,
+    y: 0,
+    width: layout.worldWidth,
+    height: window.innerHeight,
+  };
+}
+
+function getSceneNpcBox(scene: SceneLayout) {
+  const baseY = layout.groundY;
+  const centerX = scene.npcX;
+  switch (scene.kind) {
+    case "house":
+      return { x: centerX - 160, y: baseY - 240, width: 320, height: 240 };
+    case "pig":
+      return { x: centerX - 100, y: baseY - 170, width: 200, height: 170 };
+    case "sheep-zun":
+      return { x: centerX - 130, y: baseY - 180, width: 260, height: 180 };
+    case "dog":
+      return { x: centerX - 110, y: baseY - 164, width: 220, height: 164 };
+    case "wine-zun":
+      return { x: centerX - 130, y: baseY - 184, width: 260, height: 184 };
+    case "figurine":
+      return { x: centerX - 100, y: baseY - 196, width: 200, height: 196 };
+    case "brown-sheep":
+      return { x: centerX - 130, y: baseY - 168, width: 260, height: 168 };
+    case "mother-sheep":
+      return { x: centerX - 140, y: baseY - 204, width: 280, height: 204 };
+    case "reward":
+      return { x: centerX - 120, y: baseY - 180, width: 240, height: 180 };
   }
 }
 
@@ -1934,33 +2146,22 @@ function getScenePlayerBox(scene: SceneLayout) {
 }
 
 function getSceneAssetDefaults(scene: SceneLayout): Record<SceneAssetKey, SceneAssetState> {
+  const background = getSceneBackgroundBox();
   const prop = getScenePropBox(scene);
+  const npc = getSceneNpcBox(scene);
   const playerBox = getScenePlayerBox(scene);
   return {
-    sky: {
-      key: "sky",
-      name: language === "en" ? "Sky" : "天空",
-      x: 0,
-      y: 0,
-      width: window.innerWidth,
-      height: layout.groundY,
+    background: {
+      key: "background",
+      name: getSceneAssetLabel(scene, "background"),
+      x: background.x,
+      y: background.y,
+      width: background.width,
+      height: background.height,
       colorA: scene.palette.skyTop,
-      colorB: scene.palette.skyBottom,
-      opacity: 1,
-      imageUrl: "",
-      locked: false,
-    },
-    ground: {
-      key: "ground",
-      name: language === "en" ? "Ground" : "地面",
-      x: 0,
-      y: layout.groundY,
-      width: window.innerWidth,
-      height: Math.max(0, window.innerHeight - layout.groundY),
-      colorA: scene.palette.groundTop,
       colorB: scene.palette.groundBottom,
       opacity: 1,
-      imageUrl: "",
+      imageUrl: STORY_BACKGROUND_IMAGE_URL,
       locked: false,
     },
     prop: {
@@ -1973,7 +2174,20 @@ function getSceneAssetDefaults(scene: SceneLayout): Record<SceneAssetKey, SceneA
       colorA: scene.palette.accent,
       colorB: scene.palette.wall,
       opacity: 1,
-      imageUrl: "",
+      imageUrl: getStoryPropImageUrl(scene.kind),
+      locked: false,
+    },
+    npc: {
+      key: "npc",
+      name: getSceneAssetLabel(scene, "npc"),
+      x: npc.x,
+      y: npc.y,
+      width: npc.width,
+      height: npc.height,
+      colorA: scene.palette.accent,
+      colorB: scene.palette.wall,
+      opacity: 1,
+      imageUrl: getStoryNpcImageUrl(scene.kind),
       locked: false,
     },
     player: {
@@ -2016,39 +2230,31 @@ function getSceneAssetStates(scene: SceneLayout): SceneAssetState[] {
     const rawX = typeof override?.x === "number" ? override.x : base.x;
     const rawY = typeof override?.y === "number" ? override.y : base.y;
     const rawWidth = typeof override?.width === "number" ? override.width : base.width;
-      const rawHeight = typeof override?.height === "number" ? override.height : base.height;
-      const withinScene =
-        key === "sky" ||
-        key === "ground" ||
-        (rawX >= scene.startX - scene.width * 0.6 && rawX <= scene.endX + scene.width * 0.6);
-      const withinViewportY = rawY >= -200 && rawY <= window.innerHeight * 1.2;
-      const nextOpacity = clamp01(typeof override?.opacity === "number" ? override.opacity : base.opacity);
-      const safeOpacity =
-        (key === "sky" || key === "ground") && !normalizeImageUrl(override?.imageUrl || base.imageUrl)
-          ? Math.max(nextOpacity, 0.12)
-          : nextOpacity;
-      return {
-        key,
-        name: override?.name?.trim() || base.name,
-        x: key === "sky" || key === "ground" ? rawX : withinScene ? rawX : base.x,
-      y:
-        key === "ground"
-          ? clamp(
-              rawY,
-              Math.round(window.innerHeight * 0.58),
-              Math.round(window.innerHeight * 0.88)
-            )
-          : withinViewportY
-            ? rawY
-            : base.y,
-        width: Number.isFinite(rawWidth) && rawWidth > 0 ? rawWidth : base.width,
-        height: Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : base.height,
-        colorA: normalizeColorForInput(override?.colorA || base.colorA),
-        colorB: normalizeColorForInput(override?.colorB || base.colorB),
-        opacity: safeOpacity,
-        imageUrl: normalizeImageUrl(override?.imageUrl || base.imageUrl),
-        locked: typeof override?.locked === "boolean" ? override.locked : base.locked,
-      };
+    const rawHeight = typeof override?.height === "number" ? override.height : base.height;
+    const withinScene =
+      key === "background" ||
+      key === "npc" ||
+      key === "prop" ||
+      (rawX >= scene.startX - scene.width * 0.6 && rawX <= scene.endX + scene.width * 0.6);
+    const withinViewportY = rawY >= -200 && rawY <= window.innerHeight * 1.2;
+    const nextOpacity = clamp01(typeof override?.opacity === "number" ? override.opacity : base.opacity);
+    const safeOpacity =
+      key === "background" && !normalizeImageUrl(override?.imageUrl || base.imageUrl)
+        ? Math.max(nextOpacity, 0.12)
+        : nextOpacity;
+    return {
+      key,
+      name: override?.name?.trim() || base.name,
+      x: key === "background" ? rawX : withinScene ? rawX : base.x,
+      y: key === "background" ? rawY : withinViewportY ? rawY : base.y,
+      width: Number.isFinite(rawWidth) && rawWidth > 0 ? rawWidth : base.width,
+      height: Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : base.height,
+      colorA: normalizeColorForInput(override?.colorA || base.colorA),
+      colorB: normalizeColorForInput(override?.colorB || base.colorB),
+      opacity: safeOpacity,
+      imageUrl: normalizeImageUrl(override?.imageUrl || base.imageUrl),
+      locked: typeof override?.locked === "boolean" ? override.locked : base.locked,
+    };
     });
   }
 
@@ -2084,9 +2290,6 @@ function shouldPreviewSceneAssets(scene: SceneLayout) {
 }
 
 function getSceneVisualAsset(scene: SceneLayout, key: SceneAssetKey) {
-  if (!shouldPreviewSceneAssets(scene)) {
-    return getSceneAssetDefaults(scene)[key];
-  }
   return getSceneAssetState(scene, key);
 }
 
@@ -2101,6 +2304,15 @@ function readFileAsDataUrl(file: File) {
     reader.onerror = () => reject(new Error("Unable to read file"));
     reader.onload = () => resolve(String(reader.result ?? ""));
     reader.readAsDataURL(file);
+  });
+}
+
+function readFileAsText(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Unable to read file"));
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.readAsText(file, "utf-8");
   });
 }
 
@@ -2198,15 +2410,7 @@ function resetSceneAsset() {
   refreshEditorOptions();
   populateEditorFields();
   setEditorStatus(formatUiText(uiText("editorSceneAssetRestored"), { asset: getSceneAssetLabel(scene, key) }));
-  const defaultAsset =
-    key === "ground"
-      ? {
-          ...getSceneAssetDefaults(scene)[key],
-          y: getBaseGroundY(),
-          height: Math.max(0, window.innerHeight - getBaseGroundY()),
-        }
-      : getSceneAssetDefaults(scene)[key];
-  applySceneAssetRuntime(scene, key, defaultAsset);
+  applySceneAssetRuntime(scene, key, getSceneAssetDefaults(scene)[key]);
   syncUi();
   persist();
 }
@@ -2226,7 +2430,7 @@ function startSceneAssetDrag(event: PointerEvent, scene: SceneLayout, key: Scene
   if (asset.locked) return;
   sceneAssetDragPointerId = event.pointerId;
   sceneAssetDragKey = key;
-  const point = key === "sky" || key === "ground" ? toScreenPoint(event.clientX, event.clientY) : toScenePoint(event.clientX, event.clientY);
+  const point = key === "background" ? toScreenPoint(event.clientX, event.clientY) : toScenePoint(event.clientX, event.clientY);
   sceneAssetDragOffsetX = point.x - asset.x;
   sceneAssetDragOffsetY = point.y - asset.y;
   canvas.setPointerCapture(event.pointerId);
@@ -2239,7 +2443,7 @@ function updateSceneAssetDrag(clientX: number, clientY: number) {
   const asset = getSceneAssetState(scene, sceneAssetDragKey);
   if (asset.locked) return;
   const point =
-    sceneAssetDragKey === "sky" || sceneAssetDragKey === "ground"
+    sceneAssetDragKey === "background"
       ? toScreenPoint(clientX, clientY)
       : toScenePoint(clientX, clientY);
   const nextX = Math.round(point.x - sceneAssetDragOffsetX);
@@ -2288,21 +2492,11 @@ function toScreenPoint(clientX: number, clientY: number) {
 function findSceneAssetHit(clientX: number, clientY: number) {
   const point = toScenePoint(clientX, clientY);
   const scene = editorTarget === "scene" ? getSelectedSceneForEditor() : layout.scenes[sceneIndex];
-  const playerBox = getSceneAssetState(scene, "player");
   const propBox = getSceneAssetState(scene, "prop");
-  const groundBox = getSceneAssetState(scene, "ground");
-  const skyBox = getSceneAssetState(scene, "sky");
+  const npcBox = getSceneAssetState(scene, "npc");
+  const backgroundBox = getSceneAssetState(scene, "background");
 
   const hits: Array<{ key: SceneAssetKey; score: number }> = [];
-
-  if (
-    point.x >= playerBox.x &&
-    point.x <= playerBox.x + playerBox.width &&
-    point.y >= playerBox.y &&
-    point.y <= playerBox.y + playerBox.height
-  ) {
-    hits.push({ key: "player", score: 0 });
-  }
 
   if (
     point.x >= propBox.x &&
@@ -2313,10 +2507,22 @@ function findSceneAssetHit(clientX: number, clientY: number) {
     hits.push({ key: "prop", score: 1 });
   }
 
-  if (point.y >= groundBox.y && point.y <= groundBox.y + groundBox.height) {
-    hits.push({ key: "ground", score: 2 });
-  } else if (point.y >= skyBox.y && point.y <= skyBox.y + skyBox.height) {
-    hits.push({ key: "sky", score: 3 });
+  if (
+    point.x >= npcBox.x &&
+    point.x <= npcBox.x + npcBox.width &&
+    point.y >= npcBox.y &&
+    point.y <= npcBox.y + npcBox.height
+  ) {
+    hits.push({ key: "npc", score: 1.5 });
+  }
+
+  if (
+    point.x >= backgroundBox.x &&
+    point.x <= backgroundBox.x + backgroundBox.width &&
+    point.y >= backgroundBox.y &&
+    point.y <= backgroundBox.y + backgroundBox.height
+  ) {
+    hits.push({ key: "background", score: 2 });
   }
 
   hits.sort((a, b) => a.score - b.score);
@@ -2334,27 +2540,33 @@ function getSceneAssetImage(url: string) {
   return image;
 }
 
-function shouldUseSceneAssetImage(sceneId: number, asset: SceneAssetState) {
+function isSceneAssetImageReady(asset: SceneAssetState) {
   const url = asset.imageUrl.trim();
   if (!url) return false;
   const image = getSceneAssetImage(url);
   if (!image || !image.complete || image.naturalWidth === 0 || image.naturalHeight === 0) {
     return false;
   }
+  return true;
+}
 
-  const verdict = sceneImageVisibilityCache.get(url);
-  if (verdict === false) {
-    purgeBadSceneImageOverrides(url);
+function isSceneAssetImageVisible(asset: SceneAssetState) {
+  const url = asset.imageUrl.trim();
+  if (!url) return false;
+  const cached = sceneImageVisibilityCache.get(url);
+  if (cached !== undefined) return cached;
+  const image = getSceneAssetImage(url);
+  if (!image || !image.complete || image.naturalWidth === 0 || image.naturalHeight === 0) {
     return false;
   }
-  if (verdict === true) return true;
-
   const visible = isLikelyVisibleImage(image);
   sceneImageVisibilityCache.set(url, visible);
-  if (!visible) {
-    purgeBadSceneImageOverrides(url);
-  }
   return visible;
+}
+
+function shouldUseSceneAssetImage(_sceneId: number, asset: SceneAssetState) {
+  if (!isSceneAssetImageReady(asset)) return false;
+  return asset.key === "background" ? isSceneAssetImageVisible(asset) : true;
 }
 
 function isLikelyVisibleImage(image: HTMLImageElement) {
@@ -2469,8 +2681,8 @@ function drawSceneAssetOutline(asset: SceneAssetState, color: string) {
 }
 
 function drawSceneAssetLabel(asset: SceneAssetState) {
-  const screenX = asset.key === "sky" || asset.key === "ground" ? asset.x + 16 : asset.x + asset.width * 0.5;
-  const screenY = asset.key === "sky" ? 24 : asset.y - 12;
+  const screenX = asset.key === "background" ? asset.x + 16 : asset.x + asset.width * 0.5;
+  const screenY = asset.key === "background" ? 24 : asset.y - 12;
   ctx.save();
   ctx.fillStyle = "rgba(62, 44, 30, 0.72)";
   ctx.font = "700 14px 'Arial', sans-serif";
@@ -2501,16 +2713,24 @@ function render(timestamp: number) {
     if (scene.special === "reward" && rewardShown) drawRewardFrame(scene, timestamp);
     drawSceneEditorOverlay(scene);
   }
+  syncPlayerSpriteOverlay(timestamp);
   drawStartOverlayIfNeeded();
 }
 
 function drawBackground(scene: SceneLayout, timestamp: number) {
   const width = window.innerWidth;
   const height = window.innerHeight;
-  const sky = getSceneVisualAsset(scene, "sky");
+  const background = getSceneVisualAsset(scene, "background");
+  if (shouldUseSceneAssetImage(scene.id, background)) {
+    ctx.save();
+    ctx.translate(-cameraX * 0.18, 0);
+    drawSceneAssetImage(background);
+    ctx.restore();
+    return;
+  }
   const gradient = ctx.createLinearGradient(0, 0, 0, height);
-  gradient.addColorStop(0, sky.colorA);
-  gradient.addColorStop(1, sky.colorB);
+  gradient.addColorStop(0, scene.palette.skyTop);
+  gradient.addColorStop(1, scene.palette.skyBottom);
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, width, height);
 
@@ -2524,10 +2744,6 @@ function drawBackground(scene: SceneLayout, timestamp: number) {
   mist.addColorStop(1, scene.palette.mist);
   ctx.fillStyle = mist;
   ctx.fillRect(0, layout.groundY - 180, width, 220);
-
-  if (shouldUseSceneAssetImage(scene.id, sky)) {
-    drawSceneAssetImage(sky);
-  }
 }
 
 function drawSceneProps(scene: SceneLayout, timestamp: number) {
@@ -2535,6 +2751,11 @@ function drawSceneProps(scene: SceneLayout, timestamp: number) {
   const prop = getSceneVisualAsset(scene, "prop");
   ctx.save();
   ctx.translate(-cameraX, 0);
+  if (shouldUseSceneAssetImage(scene.id, prop)) {
+    drawSceneAssetImage(prop);
+    ctx.restore();
+    return;
+  }
 
   switch (scene.kind) {
     case "house":
@@ -2573,20 +2794,19 @@ function drawSceneProps(scene: SceneLayout, timestamp: number) {
     ctx.arc(prop.x + prop.width * (0.22 + i * 0.22), prop.y - 16 + Math.sin(t + i) * 6, 22 + i * 3, 0, Math.PI * 2);
     ctx.fill();
   }
-
-  if (shouldUseSceneAssetImage(scene.id, prop)) {
-    drawSceneAssetImage(prop);
-  }
   ctx.restore();
 }
 
 function drawTrack(scene: SceneLayout) {
   const width = window.innerWidth;
   const height = window.innerHeight;
-  const ground = getSceneVisualAsset(scene, "ground");
+  const background = getSceneVisualAsset(scene, "background");
+  if (shouldUseSceneAssetImage(scene.id, background)) {
+    return;
+  }
   const track = ctx.createLinearGradient(0, layout.groundY, 0, height);
-  track.addColorStop(0, ground.colorA);
-  track.addColorStop(1, ground.colorB);
+  track.addColorStop(0, scene.palette.groundTop);
+  track.addColorStop(1, scene.palette.groundBottom);
   ctx.fillStyle = track;
   ctx.fillRect(0, layout.groundY, width, height - layout.groundY);
 
@@ -2596,21 +2816,20 @@ function drawTrack(scene: SceneLayout) {
   ctx.moveTo(0, layout.groundY + 8);
   ctx.lineTo(width, layout.groundY + 8);
   ctx.stroke();
-
-  if (shouldUseSceneAssetImage(scene.id, ground)) {
-    drawSceneAssetImage(ground);
-  }
 }
 
 function drawGate(scene: SceneLayout, timestamp: number) {
   if (sceneUnlocked) {
-    const pulse = 0.5 + 0.5 * Math.sin(timestamp * 0.008);
-    drawGuideTrail(scene, pulse);
     return;
   }
 
   const wallWidth = Math.max(36, Math.round(scene.width * 0.065));
   const x = scene.gateX - cameraX;
+  const revealAlpha = timestamp < gateRevealUntil ? 1 : 0;
+  if (revealAlpha <= 0) return;
+
+  ctx.save();
+  ctx.globalAlpha = revealAlpha;
   const gradient = ctx.createLinearGradient(x, 0, x + wallWidth, 0);
   gradient.addColorStop(0, "rgba(255,255,255,0.02)");
   gradient.addColorStop(0.4, scene.palette.wall);
@@ -2623,6 +2842,7 @@ function drawGate(scene: SceneLayout, timestamp: number) {
   ctx.lineWidth = 2;
   ctx.strokeRect(x + 2, 16, wallWidth - 4, layout.groundY + 20);
   ctx.setLineDash([]);
+  ctx.restore();
 }
 
 function drawGuideTrail(scene: SceneLayout, pulse: number) {
@@ -2675,22 +2895,33 @@ function getNpcBottomOffset(kind: SceneData["kind"]) {
 }
 
 function drawNpc(scene: SceneLayout, timestamp: number) {
-  const x = scene.npcX - cameraX;
+  const npcAsset = getSceneVisualAsset(scene, "npc");
+  const x = npcAsset.x - cameraX;
   const bob = Math.sin(timestamp * 0.004 + scene.id) * 5;
-  const y = layout.groundY - getNpcBottomOffset(scene.kind) + bob;
+  const y = npcAsset.y + bob;
   const interactable = !sceneUnlocked && isNearInteractable(scene);
+  const usingNpcImage = shouldUseSceneAssetImage(scene.id, npcAsset);
 
   ctx.save();
   ctx.translate(x, y);
   ctx.shadowColor = interactable || dialogOpen ? scene.palette.accent : "rgba(0,0,0,0.22)";
   ctx.shadowBlur = interactable || dialogOpen ? 20 : 12;
-  drawNpcBody(scene.kind, scene.palette.accent);
+  if (usingNpcImage) {
+    const drawWidth = npcAsset.width;
+    const drawHeight = npcAsset.height;
+    ctx.globalAlpha = clamp01(npcAsset.opacity);
+    ctx.drawImage(getSceneAssetImage(npcAsset.imageUrl)!, 0, 0, drawWidth, drawHeight);
+    ctx.globalAlpha = 1;
+  } else {
+    ctx.translate(npcAsset.width / 2, npcAsset.height / 2);
+    drawNpcBody(scene.kind, scene.palette.accent);
+  }
 
   ctx.shadowBlur = 0;
   ctx.fillStyle = "rgba(255,255,255,0.95)";
   ctx.font = "700 15px 'Arial', sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText(scene.cardTitle, 0, -138);
+  ctx.fillText(scene.cardTitle, usingNpcImage ? npcAsset.width / 2 : 0, usingNpcImage ? -12 : -138);
   ctx.restore();
 }
 
@@ -2727,6 +2958,7 @@ function drawNpcBody(kind: SceneData["kind"], accent: string) {
 }
 
 function drawPlayer(timestamp: number) {
+  if (!(editorOpen && editorTarget === "scene")) return;
   const bob = player.onGround ? Math.sin(timestamp * 0.01) * 1.8 : 0;
   const scene = layout.scenes[sceneIndex];
   const avatar = getSceneVisualAsset(scene, "player");
@@ -2737,14 +2969,40 @@ function drawPlayer(timestamp: number) {
   const visualOpacity = editorOpen && editorTarget === "scene" ? avatar.opacity : 1;
   const visualColorA = editorOpen && editorTarget === "scene" ? avatar.colorA : "#fffef7";
   const visualColorB = editorOpen && editorTarget === "scene" ? avatar.colorB : "#d8a16b";
-  const x = visualX - cameraX + visualWidth / 2;
-  const y = visualY + visualHeight / 2 + bob;
+  const usingSceneOverrideImage = editorOpen && editorTarget === "scene" && avatar.imageUrl.trim();
+  const moving = input.left || input.right || (joystickActive && Math.abs(input.moveAxis) > 0.08);
+  const spriteUrl =
+    usingSceneOverrideImage
+      ? avatar.imageUrl.trim()
+      : moving
+        ? PLAYER_RUN_IMAGE_URL
+        : PLAYER_IDLE_IMAGE_URL;
+  const spriteMirrorX = false;
+  const drawWidth = editorOpen && editorTarget === "scene" ? visualWidth : PLAYER_DRAW_WIDTH;
+  const drawHeight = editorOpen && editorTarget === "scene" ? visualHeight : PLAYER_DRAW_HEIGHT;
+  const x = visualX - cameraX + drawWidth / 2;
+  const y = visualY + drawHeight / 2 + bob;
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(player.facing, 1);
   ctx.shadowColor = "rgba(0,0,0,0.22)";
   ctx.shadowBlur = 12;
   ctx.globalAlpha = visualOpacity;
+
+  if (
+    drawPlayerSprite(
+      spriteUrl,
+      -drawWidth / 2,
+      -drawHeight / 2,
+      drawWidth,
+      drawHeight,
+      visualOpacity,
+      spriteMirrorX
+    )
+  ) {
+    ctx.restore();
+    return;
+  }
 
   ctx.fillStyle = visualColorA;
   roundRect(-18, -15, 36, 36, 15);
@@ -2778,18 +3036,60 @@ function drawPlayer(timestamp: number) {
   ctx.moveTo(10, 17);
   ctx.lineTo(10, 28);
   ctx.stroke();
-
-  if (shouldUseSceneAssetImage(scene.id, avatar)) {
-    drawSceneAssetImage({
-      ...avatar,
-      x: -visualWidth / 2,
-      y: -visualHeight / 2,
-      width: visualWidth,
-      height: visualHeight,
-      opacity: avatar.opacity * visualOpacity,
-    });
-  }
   ctx.restore();
+}
+
+let playerSpriteSrc = "";
+
+function drawPlayerSprite(
+  url: string,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  opacity: number,
+  mirrorX = false
+) {
+  const image = getSceneAssetImage(url);
+  if (!image || !image.complete || image.naturalWidth === 0 || image.naturalHeight === 0) return false;
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, opacity));
+  if (mirrorX) {
+    ctx.translate(width / 2, 0);
+    ctx.scale(-1, 1);
+    ctx.translate(-width / 2, 0);
+  }
+  ctx.drawImage(image, x, y, width, height);
+  ctx.restore();
+  return true;
+}
+
+function syncPlayerSpriteOverlay(timestamp: number) {
+  if (editorOpen && editorTarget === "scene") {
+    playerSprite.classList.add("hidden");
+    return;
+  }
+
+  playerSprite.classList.remove("hidden");
+
+  const visualX = player.x;
+  const visualY = player.y;
+  const moving = input.left || input.right || (joystickActive && Math.abs(input.moveAxis) > 0.08);
+  const nextSrc = moving ? PLAYER_RUN_IMAGE_URL : PLAYER_IDLE_IMAGE_URL;
+  if (playerSpriteSrc !== nextSrc) {
+    playerSpriteSrc = nextSrc;
+    playerSprite.src = nextSrc;
+  }
+
+  const width = PLAYER_DRAW_WIDTH;
+  const height = PLAYER_DRAW_HEIGHT;
+  const bob = player.onGround ? Math.sin(timestamp * 0.01) * 1.8 : 0;
+  const left = visualX - cameraX;
+  const top = visualY + bob;
+  playerSprite.style.width = `${width}px`;
+  playerSprite.style.height = `${height}px`;
+  const flipX = player.facing < 0 ? -1 : 1;
+  playerSprite.style.transform = `translate3d(${left}px, ${top}px, 0) scaleX(${flipX})`;
 }
 
 function drawForeground(scene: SceneData, timestamp: number) {
@@ -2798,12 +3098,6 @@ function drawForeground(scene: SceneData, timestamp: number) {
   glow.addColorStop(1, "rgba(255,255,255,0.12)");
   ctx.fillStyle = glow;
   ctx.fillRect(0, layout.groundY - 50, window.innerWidth, 90);
-
-  if (sceneUnlocked) {
-    const beamX = layout.scenes[sceneIndex].gateX - cameraX;
-    ctx.fillStyle = "rgba(255, 237, 156, 0.16)";
-    ctx.fillRect(beamX - 35, layout.groundY - 160, 70, 160);
-  }
 
   if (scene.special === "reward" || rewardPending || rewardShown) {
     drawRibbons(timestamp);
@@ -2814,17 +3108,12 @@ function drawSceneEditorOverlay(scene: SceneLayout) {
   if (!editorOpen || editorTarget !== "scene") return;
   const selected = getSceneAssetState(scene, selectedSceneAssetKey);
   ctx.save();
-  if (selected.key === "sky") {
-    drawSceneAssetOutline(selected, "rgba(255, 214, 92, 0.95)");
-    drawSceneAssetLabel(selected);
-  } else if (selected.key === "ground") {
-    drawSceneAssetOutline(selected, "rgba(255, 214, 92, 0.95)");
-    drawSceneAssetLabel(selected);
+  if (selected.key === "background") {
+    ctx.translate(-cameraX * 0.18, 0);
   } else {
     ctx.translate(-cameraX, 0);
-    drawSceneAssetOutline(selected, "rgba(255, 214, 92, 0.95)");
-    drawSceneAssetLabel(selected);
   }
+  drawSceneAssetLabel(selected);
   ctx.restore();
 }
 
@@ -3381,18 +3670,21 @@ function drawMapNpc(npc: MapNpcRuntime, timestamp: number) {
   const selected = editorOpen && editorTarget === "map" && selectedMapNpcId === npc.id;
   const interactable = mapModalNpcId === npc.id;
   const pulse = 0.5 + 0.5 * Math.sin(timestamp * 0.006 + npc.id);
+  const image = getSceneAssetImage(npc.imageUrl);
+  const usingImage = Boolean(image && image.complete && image.naturalWidth > 0 && image.naturalHeight > 0);
+  const drawWidth = getMapNpcHitRadius(npc) * 2.1;
+  const drawHeight = getMapNpcHitRadius(npc) * 1.8;
 
   ctx.save();
   ctx.translate(x, y);
   ctx.shadowColor = selected || interactable ? npc.theme.accent : npc.theme.glow;
   ctx.shadowBlur = selected || interactable ? 24 : 12;
-
-  ctx.fillStyle = selected ? "rgba(255,255,255,0.36)" : "rgba(255,255,255,0.22)";
-  roundRect(-76, -88, 152, 168, 36);
-  ctx.fill();
-
-  ctx.shadowBlur = selected || interactable ? 28 : 14;
-  drawNpcBody(npc.kind, npc.theme.base);
+  if (usingImage && image) {
+    ctx.drawImage(image, -drawWidth / 2, -drawHeight, drawWidth, drawHeight);
+  } else {
+    ctx.shadowBlur = selected || interactable ? 28 : 14;
+    drawNpcBody(npc.kind, npc.theme.base);
+  }
 
   ctx.shadowBlur = 0;
   ctx.textAlign = "center";
@@ -3508,11 +3800,14 @@ function closeTopModal() {
 }
 
 function restartGame() {
+  clearMovementInput();
   gameMode = "story";
   sceneIndex = 0;
   sceneUnlocked = false;
+  sceneUnlockStates = new Array(SCENES.length).fill(false);
   rewardPending = false;
   rewardShown = false;
+  developerMode = false;
   dialogOpen = false;
   activeDialogSceneIndex = 0;
   dialogLineIndex = 0;
@@ -3553,9 +3848,13 @@ function loadSave(): SaveState | null {
       sceneIndex,
       sceneProgress,
       sceneUnlocked: parsed.sceneUnlocked || (parsed.rewardShown && parsed.sceneIndex === SCENES.length - 1),
+      unlockedScenes: Array.isArray((parsed as { unlockedScenes?: unknown }).unlockedScenes)
+        ? (parsed as { unlockedScenes?: unknown[] }).unlockedScenes?.map((value) => Boolean(value))
+        : undefined,
       rewardPending: typeof parsed.rewardPending === "boolean" ? parsed.rewardPending : false,
       rewardShown: parsed.rewardShown,
       language: parsed.language === "en" ? "en" : "zh",
+      developerMode: typeof parsed.developerMode === "boolean" ? parsed.developerMode : false,
       mode: parsed.mode === "map" ? "map" : "story",
       mapPlayerX,
     };
@@ -3577,9 +3876,11 @@ function persist() {
           )
         : 1,
     sceneUnlocked,
+    unlockedScenes: sceneUnlockStates,
     rewardPending,
     rewardShown,
     language,
+    developerMode,
     mode: gameMode,
     mapPlayerX: gameMode === "map" && Number.isFinite(player.x) ? player.x : undefined,
   };
@@ -3684,6 +3985,11 @@ function applyLanguage() {
   editorSceneAssetFileLabel.textContent = uiText("editorSceneAssetFileLabel");
   editorSceneAssetLockedLabel.textContent = uiText("editorSceneAssetLockedLabel");
   editorSceneAssetPersistLabel.textContent = uiText("editorSceneAssetPersistLabel");
+  if (editorDeveloperModeLabel) editorDeveloperModeLabel.textContent = uiText("editorDeveloperModeLabel");
+  if (editorDeveloperModeTopLabel && editorDeveloperModeTopLabel !== editorDeveloperModeLabel) {
+    editorDeveloperModeTopLabel.textContent = uiText("editorDeveloperModeLabel");
+  }
+  if (editorDeveloperMode) editorDeveloperMode.checked = developerMode;
   editorSceneAssetApply.textContent = uiText("editorSceneAssetApply");
   editorSceneAssetReset.textContent = uiText("editorSceneAssetReset");
   editorSceneAssetTip.textContent = uiText("editorSceneAssetTip");
@@ -3831,7 +4137,7 @@ function loadSceneAssetOverrides(): SceneAssetOverrides {
 function sanitizeSceneAssetOverrides(value: SceneOverride["assets"]) {
   if (!value || typeof value !== "object") return undefined;
   const result: Partial<Record<SceneAssetKey, SceneAssetOverride>> = {};
-  for (const key of SCENE_ASSET_KEYS) {
+  for (const key of EDITOR_SCENE_ASSET_KEYS) {
     const entry = value[key];
     if (!entry || typeof entry !== "object") continue;
     const asset = sanitizeSceneAssetOverrideForKey(key, entry as SceneAssetOverride);
@@ -3848,10 +4154,7 @@ function sanitizeSceneAssetOverrideForKey(key: SceneAssetKey, value: SceneAssetO
   const width = typeof value.width === "number" ? value.width : undefined;
   const height = typeof value.height === "number" ? value.height : undefined;
   const opacityRaw = typeof value.opacity === "number" ? clamp01(value.opacity) : undefined;
-  const opacity =
-    key === "sky" || key === "ground"
-      ? Math.max(opacityRaw ?? 1, 0.12)
-      : opacityRaw;
+  const opacity = key === "background" ? Math.max(opacityRaw ?? 1, 0.12) : opacityRaw;
   const locked = typeof value.locked === "boolean" ? value.locked : undefined;
   const imageUrl = typeof value.imageUrl === "string" ? normalizeImageUrl(value.imageUrl) : undefined;
   const colorA = typeof value.colorA === "string" ? normalizeColorForInput(value.colorA) : undefined;
@@ -3889,6 +4192,20 @@ function sanitizeSceneAssetOverrideForKey(key: SceneAssetKey, value: SceneAssetO
 
 function persistSceneAssetOverrides() {
   persistSceneOverrides();
+}
+
+function migrateSceneBackdropDefaults() {
+  try {
+    if (localStorage.getItem(SCENE_ASSET_MIGRATION_KEY) === "done") return;
+  } catch {
+    // ignore storage errors
+  }
+
+  try {
+    localStorage.setItem(SCENE_ASSET_MIGRATION_KEY, "done");
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function loadMapOverrides(): MapNpcOverrides {
@@ -3936,6 +4253,75 @@ function sanitizeMapOverride(value: MapNpcOverride): MapNpcOverride {
 
 function persistMapOverrides() {
   localStorage.setItem(MAP_EDITOR_SAVE_KEY, JSON.stringify(mapOverrides));
+}
+
+function buildEditableDataBundle(): EditableStorageBundle {
+  const storage: Partial<Record<string, string>> = {};
+  const sceneOverridesPayload = JSON.stringify(sceneOverrides);
+  const mapOverridesPayload = JSON.stringify(mapOverrides);
+  const savePayload = localStorage.getItem(SAVE_KEY);
+  const languagePayload = localStorage.getItem(LANGUAGE_KEY);
+
+  if (savePayload !== null) storage[SAVE_KEY] = savePayload;
+  if (languagePayload !== null) storage[LANGUAGE_KEY] = languagePayload;
+  storage[EDITOR_SAVE_KEY] = sceneOverridesPayload;
+  storage[MAP_EDITOR_SAVE_KEY] = mapOverridesPayload;
+
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    storage,
+  };
+}
+
+function exportEditableData() {
+  const bundle = buildEditableDataBundle();
+  const payload = JSON.stringify(bundle, null, 2);
+  const blob = new Blob([payload], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `yougui-lamb-game-edits-${stamp}.json`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setEditorStatus(language === "en" ? "Export complete. Save the JSON file." : "已导出修改，请保存 JSON 文件。");
+}
+
+async function importEditableData(file: File) {
+  const raw = await readFileAsText(file);
+  const parsed = JSON.parse(raw) as Partial<EditableStorageBundle> | Record<string, unknown>;
+  const storageCandidate =
+    parsed && typeof parsed === "object" && "storage" in parsed && parsed.storage && typeof parsed.storage === "object"
+      ? (parsed.storage as Record<string, unknown>)
+      : (parsed as Record<string, unknown>);
+
+  for (const key of EDITABLE_STORAGE_KEYS) {
+    localStorage.removeItem(key);
+  }
+
+  let imported = 0;
+  for (const key of EDITABLE_STORAGE_KEYS) {
+    const value = storageCandidate[key];
+    if (typeof value !== "string") continue;
+    localStorage.setItem(key, value);
+    imported += 1;
+  }
+
+  if (typeof storageCandidate[SCENE_ASSET_MIGRATION_KEY] === "string") {
+    localStorage.setItem(SCENE_ASSET_MIGRATION_KEY, String(storageCandidate[SCENE_ASSET_MIGRATION_KEY]));
+  }
+
+  setEditorStatus(
+    language === "en"
+      ? `Imported ${imported} groups. Reloading...`
+      : `已导入 ${imported} 组修改，页面即将刷新。`
+  );
+  window.setTimeout(() => {
+    window.location.reload();
+  }, 350);
 }
 
 function clamp(value: number, min: number, max: number) {
