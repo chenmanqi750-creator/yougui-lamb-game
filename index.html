@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>咩有归：小羊寻母记</title>
+    <meta
+      name="description"
+      content="手机横屏 2D 横版剧情跑跳小游戏原型：咩有归：小羊寻母记"
+    />
+    <script>
+      (() => {
+        const bootVersion = "20260608-4";
+        const storagePrefix = "yougui-lamb-game-";
+        const bootKey = `${storagePrefix}boot-version`;
+        const url = new URL(window.location.href);
+        if (url.searchParams.get("boot") !== bootVersion) {
+          url.searchParams.set("boot", bootVersion);
+          window.location.replace(url.toString());
+          return;
+        }
+
+        try {
+          const previousBoot = window.localStorage.getItem(bootKey);
+          if (previousBoot !== bootVersion) {
+            const keysToClear = [];
+            for (let i = 0; i < window.localStorage.length; i += 1) {
+              const key = window.localStorage.key(i);
+              if (key && key.startsWith(storagePrefix)) {
+                keysToClear.push(key);
+              }
+            }
+            for (const key of keysToClear) {
+              window.localStorage.removeItem(key);
+            }
+            window.localStorage.setItem(bootKey, bootVersion);
+          }
+        } catch {
+          // Ignore storage access issues and continue with a clean boot.
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app">
+      <div id="orientation-overlay" class="orientation-overlay hidden">
+        <div class="orientation-card">
+          <div class="badge">请横屏游玩</div>
+          <h1>请把手机旋转为横屏</h1>
+          <p>本原型是横向 2D side-scroller，横屏后可以拖动轮盘移动、点击 NPC 对话。</p>
+        </div>
+      </div>
+
+      <div class="game-shell">
+        <canvas id="game-canvas" aria-label="咩有归：小羊寻母记游戏画面"></canvas>
+
+        <div class="hud">
+          <div class="hud-left">
+            <div class="title">咩有归：小羊寻母记</div>
+            <div id="stage-text" class="stage-text"></div>
+          </div>
+          <div class="hud-right">
+            <button id="language-toggle" class="ghost-button ghost-button--lang" type="button">EN</button>
+            <div id="hint-text" class="hint-text"></div>
+            <button id="reset-button" class="ghost-button" type="button">重开</button>
+            <button id="editor-toggle" class="ghost-button ghost-button--editor" type="button">编辑内容</button>
+          </div>
+        </div>
+
+        <div class="bottom-ui">
+          <div class="joystick-shell">
+            <div id="joystick-base" class="joystick-base" aria-label="移动轮盘" role="application">
+              <div id="joystick-thumb" class="joystick-thumb"></div>
+            </div>
+            <div class="joystick-label">拖动轮盘移动</div>
+          </div>
+        </div>
+
+        <div id="dialog-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+          <div class="modal-card">
+            <div class="modal-header">
+              <div>
+                <div class="modal-kicker">文物卡片</div>
+                <h2 id="dialog-title"></h2>
+              </div>
+              <button id="close-dialog" class="icon-button" type="button" aria-label="关闭">×</button>
+            </div>
+            <div id="dialog-body" class="modal-body"></div>
+            <div id="dialog-fact" class="fact-card"></div>
+            <div class="modal-footer">
+              <button id="confirm-dialog" class="confirm-button" type="button">知道了，继续前进</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="reward-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="reward-title">
+          <div class="modal-card reward-card">
+            <div class="modal-header">
+              <div>
+                <div class="modal-kicker">尾声奖励</div>
+                <h2 id="reward-title">东汉陶羊电子祝福卡</h2>
+              </div>
+              <button id="close-reward" class="icon-button" type="button" aria-label="关闭">×</button>
+            </div>
+            <div id="reward-body" class="reward-body"></div>
+            <div class="modal-footer">
+              <button id="restart-button" class="confirm-button" type="button">重新开始</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="map-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="map-modal-title">
+          <div class="modal-card map-card">
+            <div class="modal-header">
+              <div>
+                <div class="modal-kicker">地图图鉴</div>
+                <h2 id="map-modal-title"></h2>
+              </div>
+              <button id="close-map-modal" class="icon-button" type="button" aria-label="关闭">×</button>
+            </div>
+            <div class="map-modal__visual">
+              <img id="map-modal-image" class="map-modal__image" alt="" />
+            </div>
+            <div id="map-modal-body" class="modal-body"></div>
+            <div class="modal-footer">
+              <button id="open-map-editor" class="confirm-button" type="button">在编辑器中打开</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="reward-claim" class="reward-claim hidden">
+          <button id="reward-claim-button" class="reward-claim-button" type="button">点击领取你的专属贺卡</button>
+        </div>
+
+        <div id="scene-editor" class="scene-editor hidden" aria-label="场景内容编辑器">
+          <div class="scene-editor__header">
+            <div>
+              <div class="scene-editor__kicker">角落工具</div>
+              <div class="scene-editor__title">编辑当前节点文案</div>
+            </div>
+            <button id="editor-close" class="icon-button scene-editor__close" type="button" aria-label="关闭编辑器">×</button>
+          </div>
+
+          <label class="scene-editor__field">
+            <span id="editor-target-label">编辑内容类型</span>
+            <select id="editor-target-select">
+              <option value="story">故事节点</option>
+              <option value="map">地图 NPC</option>
+              <option value="scene">场景元素</option>
+            </select>
+          </label>
+
+          <div id="editor-scene-section" class="hidden">
+            <label class="scene-editor__field">
+              <span id="editor-scene-target-label">选择当前场景</span>
+              <div id="editor-scene-asset-tip" class="scene-editor__tip">点击画布中的天空、地面、房屋或主角，编辑器会自动跳到对应项。</div>
+            </label>
+
+            <label class="scene-editor__field">
+              <span id="editor-scene-asset-label">场景元素</span>
+              <select id="editor-scene-asset-select"></select>
+            </label>
+
+            <label class="scene-editor__field">
+              <span id="editor-scene-asset-name-label">显示名称</span>
+              <input id="editor-scene-asset-name" type="text" />
+            </label>
+
+            <div class="scene-editor__grid">
+              <label class="scene-editor__field">
+                <span id="editor-scene-asset-x-label">X 坐标</span>
+                <input id="editor-scene-asset-x" type="number" step="1" />
+              </label>
+              <label class="scene-editor__field">
+                <span id="editor-scene-asset-y-label">Y 坐标</span>
+                <input id="editor-scene-asset-y" type="number" step="1" />
+              </label>
+            </div>
+
+            <div class="scene-editor__grid">
+              <label class="scene-editor__field">
+                <span id="editor-scene-asset-width-label">宽度</span>
+                <input id="editor-scene-asset-width" type="number" step="1" />
+              </label>
+              <label class="scene-editor__field">
+                <span id="editor-scene-asset-height-label">高度</span>
+                <input id="editor-scene-asset-height" type="number" step="1" />
+              </label>
+            </div>
+
+            <label class="scene-editor__field scene-editor__field--range">
+              <div class="scene-editor__field-row">
+                <span id="editor-scene-asset-scale-label">自由调大小</span>
+                <span id="editor-scene-asset-scale-value" class="scene-editor__field-value">100%</span>
+              </div>
+              <input id="editor-scene-asset-scale" type="range" min="30" max="250" step="1" />
+            </label>
+
+            <div class="scene-editor__grid">
+              <label class="scene-editor__field">
+                <span id="editor-scene-asset-color-a-label">颜色 A</span>
+                <input id="editor-scene-asset-color-a" type="color" />
+              </label>
+              <label class="scene-editor__field">
+                <span id="editor-scene-asset-color-b-label">颜色 B</span>
+                <input id="editor-scene-asset-color-b" type="color" />
+              </label>
+            </div>
+
+            <label class="scene-editor__field">
+              <span id="editor-scene-asset-opacity-label">透明度</span>
+              <input id="editor-scene-asset-opacity" type="range" min="0" max="100" step="1" />
+            </label>
+
+            <label class="scene-editor__field">
+              <span id="editor-scene-asset-image-label">图片地址</span>
+              <input id="editor-scene-asset-image" type="text" placeholder="留空则使用默认图形" />
+            </label>
+
+            <label class="scene-editor__field">
+              <span id="editor-scene-asset-file-label">上传照片</span>
+              <input id="editor-scene-asset-file" type="file" accept="image/*" />
+            </label>
+
+            <label class="scene-editor__check">
+              <input id="editor-scene-asset-locked" type="checkbox" />
+              <span id="editor-scene-asset-locked-label">锁定位置</span>
+            </label>
+
+            <label class="scene-editor__check">
+              <input id="editor-scene-asset-persist" type="checkbox" checked />
+              <span id="editor-scene-asset-persist-label">永久保存到本地</span>
+            </label>
+
+            <div class="scene-editor__actions">
+              <button id="editor-scene-asset-apply" class="confirm-button" type="button">应用修改</button>
+              <button id="editor-scene-asset-reset" class="ghost-button" type="button">恢复默认</button>
+            </div>
+          </div>
+
+          <div id="editor-story-section">
+            <label class="scene-editor__field">
+              <span id="editor-scene-label">选择场景</span>
+              <select id="editor-scene-select"></select>
+            </label>
+
+            <label class="scene-editor__field">
+              <span id="editor-dialogue-label">对话内容</span>
+              <textarea id="editor-dialogue" rows="6" placeholder="每行一句，对话气泡会逐句播放"></textarea>
+            </label>
+
+            <label class="scene-editor__field">
+              <span id="editor-card-title-label">卡片标题</span>
+              <input id="editor-card-title" type="text" />
+            </label>
+
+            <label class="scene-editor__field">
+              <span id="editor-card-facts-label">卡片内容</span>
+              <textarea id="editor-card-facts" rows="5" placeholder="每行一条，显示在文物卡片里"></textarea>
+            </label>
+
+            <div class="scene-editor__actions">
+              <button id="editor-apply" class="confirm-button" type="button">应用修改</button>
+              <button id="editor-reset" class="ghost-button" type="button">恢复默认</button>
+            </div>
+          </div>
+
+          <div id="editor-map-section" class="hidden">
+            <label class="scene-editor__field">
+              <span id="editor-map-label">选择地图 NPC</span>
+              <select id="editor-map-select"></select>
+            </label>
+
+            <label class="scene-editor__field">
+              <span id="editor-map-title-label">标题</span>
+              <input id="editor-map-title" type="text" />
+            </label>
+
+            <label class="scene-editor__field">
+              <span id="editor-map-intro-label">介绍内容</span>
+              <textarea id="editor-map-intro" rows="6" placeholder="每行一句，显示在地图详情弹窗里"></textarea>
+            </label>
+
+            <label class="scene-editor__field">
+              <span id="editor-map-image-label">图片地址</span>
+              <input id="editor-map-image" type="text" placeholder="留空则使用默认插画" />
+            </label>
+
+            <div class="scene-editor__grid">
+              <label class="scene-editor__field">
+                <span id="editor-map-x-label">X 坐标</span>
+                <input id="editor-map-x" type="number" step="1" />
+              </label>
+
+              <label class="scene-editor__field">
+                <span id="editor-map-y-label">Y 坐标</span>
+                <input id="editor-map-y" type="number" step="1" />
+              </label>
+            </div>
+
+            <label class="scene-editor__check">
+              <input id="editor-map-locked" type="checkbox" />
+              <span id="editor-map-lock-label">锁定位置</span>
+            </label>
+
+            <div class="scene-editor__actions">
+              <button id="editor-map-apply" class="confirm-button" type="button">应用地图修改</button>
+              <button id="editor-map-reset" class="ghost-button" type="button">恢复地图默认</button>
+            </div>
+          </div>
+
+          <div id="editor-status" class="scene-editor__status"></div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts?boot=20260608-4"></script>
+  </body>
+</html>
